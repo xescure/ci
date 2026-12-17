@@ -74,9 +74,12 @@ runs:
           echo "::error::run $run has no packages artifacts (expired, or built without packages)" >&2
           exit 1
         }
-        for artifact in "$work/artifacts"/*/; do
-          [ "$(cat "$artifact/commit")" = "$sha" ] || { echo "::error::run $run's $(basename "$artifact") is not for $sha" >&2; exit 1; }
-          tar -xf "$artifact/packages.tar" -C "$work/unpacked"
+        archives=$(find "$work/artifacts" -name packages.tar)
+        [ -n "$archives" ] || { echo "::error::run $run's packages artifacts hold no files" >&2; exit 1; }
+        for archive in $archives; do
+          artifact=$(dirname "$archive")
+          [ "$(cat "$artifact/commit")" = "$sha" ] || { echo "::error::run $run's packages are not for $sha" >&2; exit 1; }
+          tar -xf "$archive" -C "$work/unpacked"
         done
         for package in $PACKAGES; do
           [ -e "$work/unpacked/$package" ] || { echo "::error::run $run built no package $package" >&2; exit 1; }

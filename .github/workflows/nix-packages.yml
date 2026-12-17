@@ -137,12 +137,14 @@ jobs:
           pattern: packages-*
           path: packages-artifacts
 
-      # Relative paths: GNU tar reads "D:\..." as a remote host.
+      # Relative paths: GNU tar reads "D:\..." as a remote host. A single
+      # artifact is downloaded without a directory of its own.
       - env:
           RUN: ${{ matrix.test.run }}
         run: |
           mkdir packages
-          for archive in packages-artifacts/*/packages.tar; do
+          for archive in packages-artifacts/packages.tar packages-artifacts/*/packages.tar; do
+            [ -e "$archive" ] || continue
             tar -xf "$archive" -C packages
           done
           cd packages
