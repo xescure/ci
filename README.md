@@ -166,6 +166,23 @@ whose artifacts are for another commit is refused. They go on the tag's GitHub
 release with their `SHA256SUMS`, which is created if missing. A tag pushed
 right after its commit waits for that run, as with `release-images`.
 
+`test` runs a bash command before anything is attached; if it fails, nothing
+is released. It is for checks that belong to the moment of release rather than
+to the build, such as testing the binaries on current real-world input. It runs
+in a copy of the collected files, without the token, with the commit checked
+out at `$GITHUB_WORKSPACE`:
+
+```yaml
+      - uses: xescure/ci/.github/actions/release-packages@<sha>
+        with:
+          packages: release-x86_64-linux release-x86_64-windows
+          test: sh "$GITHUB_WORKSPACE/tests/release.sh" ./tool-x86_64-linux
+```
+
+With `release: ""` it collects and tests the files of the default branch's
+newest commit without releasing them: a manually triggered workflow runs the
+same test on demand.
+
 ## Renovate
 
 ```json
