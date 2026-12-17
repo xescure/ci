@@ -21,6 +21,38 @@ jobs:
       integration: nix run .#hello
       bwrap: true
 
+  # The workflows pin nix-setup by commit; this runs the one in the change.
+  nix-setup:
+    if: github.event_name != 'workflow_dispatch' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/nix-setup
+        with:
+          checks: hello userns
+          cache-name: -nix-setup
+          bwrap: true
+      - run: nix run .#hello
+
+  nix-packages:
+    if: github.event_name != 'workflow_dispatch' && github.event.action != 'closed'
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/nix-packages.yml
+    with:
+      checks: hello
+      packages: fixture-files fixture-files-native:ubuntu-24.04-arm
+      package-tests: >-
+        [{"name": "linux", "runs-on": "ubuntu-latest", "run": "test \"$(fixture-files/system.sh)\" = x86_64-linux"},
+         {"name": "linux-arm64", "runs-on": "ubuntu-24.04-arm", "run": "test \"$(fixture-files-native/system.sh)\" = aarch64-linux"},
+         {"name": "windows", "runs-on": "windows-latest", "run": "test \"$(fixture-files/system.sh)\" = x86_64-linux"}]
+
   tag-images:
     needs: nix-image
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -71,6 +103,19 @@ jobs:
       - run: echo "$IMAGES"
         env:
           IMAGES: ${{ steps.release.outputs.images }}
+
+  release-packages:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: ./.github/actions/release-packages
+        with:
+          workflow: self-test.yml
+          packages: fixture-files fixture-files-native
+          release: ""
 
   pr-images:
     if: github.event.action == 'closed'

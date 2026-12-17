@@ -2,6 +2,14 @@
 
 Pin by commit.
 
+| | for |
+|---|---|
+| `nix-image.yml`, `pr-images.yml` | services: flake checks, then nix2container images pushed to GHCR |
+| `nix-packages.yml` | files to release, such as binaries: flake checks, then flake packages built and tested on other runners |
+| `release-images`, `tag-images`, `prod-branch` | releasing a service's images |
+| `release-packages` | releasing package files on the tag's GitHub release |
+| `nix-setup` | checkout, Nix and its cache, the flake checks: what both workflows share |
+
 ## `nix-image.yml`
 
 ```yaml
@@ -65,6 +73,34 @@ Set artifact retention to 400 days so old commits stay releasable.
       submodule-key: ${{ secrets.SUBMODULE_DEPLOY_KEY }}
 ```
 
+## `nix-packages.yml`
+
+```yaml
+jobs:
+  build:
+    permissions:
+      contents: read
+      actions: write
+    uses: xescure/ci/.github/workflows/nix-packages.yml@<sha>
+    with:
+      checks: test lint
+      lockfiles: Cargo.lock
+      packages: release-x86_64-linux release-x86_64-windows release-aarch64-darwin:macos-latest
+      package-tests: >-
+        [{"name": "windows", "runs-on": "windows-latest",
+          "run": "release-x86_64-windows/tool-x86_64-windows.exe --version"}]
+```
+
+A package is a flake package whose output is the files to release, built on
+ubuntu-latest unless its entry names a runner. The checks run on ubuntu-latest.
+Each runner's packages become a `packages-<n>` artifact (400 days on the
+default branch, 7 elsewhere). Each package test runs its command in bash (Git
+Bash on Windows) in a directory holding every package, one directory per
+package, with file modes kept.
+
+The workflows pin `nix-setup` by commit, since a reusable workflow's `./` is
+its caller's checkout: a change to `nix-setup` lands first, then the pin.
+
 ## Releases
 
 ```yaml
@@ -105,8 +141,36 @@ The release publishes before the project's own deploy, which is one consumer
 among others. Rolling back means re-running an older release's run. Without images, keep
 `release-images` and `prod-branch`.
 
+## Releasing packages
+
+```yaml
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: xescure/ci/.github/actions/release-packages@<sha>
+        with:
+          packages: release-x86_64-linux release-x86_64-windows
+```
+
+The files come from the tagged commit's successful `ci.yml` push run on the
+default branch, which built and tested them; nothing is rebuilt, and a run
+whose artifacts are for another commit is refused. They go on the tag's GitHub
+release with their `SHA256SUMS`, which is created if missing. A tag pushed
+right after its commit waits for that run, as with `release-images`.
+
 ## Renovate
 
 ```json
 { "extends": ["local>xescure/ci"] }
 ```
+
+Pins of `xescure/ci` follow `main` with or without a `# main` comment; the
+github-actions manager skips a bare commit, so the preset matches those itself.

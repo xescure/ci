@@ -14,10 +14,23 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       n2c = nix2container.packages.${system}.nix2container;
+      # Files to release, as nix-packages.yml expects them; the self-test
+      # builds fixture-files-native on an ARM64 runner.
+      fixtureFiles =
+        pkgs: name:
+        pkgs.runCommand name { } ''
+          mkdir $out
+          printf '#!/bin/sh\necho %s\n' ${pkgs.stdenv.hostPlatform.system} >$out/system.sh
+          chmod 555 $out/system.sh
+        '';
     in
     {
+      packages.aarch64-linux.fixture-files-native =
+        fixtureFiles nixpkgs.legacyPackages.aarch64-linux "ci-fixture-files-native";
+
       packages.${system} = {
         inherit (pkgs) hello;
+        fixture-files = fixtureFiles pkgs "ci-fixture-files";
         fixture-image = n2c.buildImage {
           name = "ghcr.io/xescure/ci-fixture";
           layers = [ (n2c.buildLayer { deps = [ pkgs.hello ]; }) ];

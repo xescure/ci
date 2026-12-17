@@ -24,6 +24,23 @@
     ],
     "minimumReleaseAge": null
   },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "A pin of xescure/ci without a version comment follows main; the github-actions manager skips such pins.",
+      "managerFilePatterns": [
+        "/(^|/)\\.github/(workflows|actions)/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "uses:\\s*xescure/ci/[^@\\s]+@(?<currentDigest>[0-9a-f]{40})[ \\t]*\\r?\\n"
+      ],
+      "depNameTemplate": "xescure/ci",
+      "packageNameTemplate": "https://github.com/xescure/ci",
+      "currentValueTemplate": "main",
+      "datasourceTemplate": "git-refs",
+      "versioningTemplate": "git"
+    }
+  ],
   "packageRules": [
     {
       "description": "Malicious releases are usually pulled within days.",
@@ -74,7 +91,8 @@
     },
     {
       "matchPackageNames": [
-        "xescure/ci"
+        "xescure/ci",
+        "https://github.com/xescure/ci"
       ],
       "groupName": null,
       "schedule": [
