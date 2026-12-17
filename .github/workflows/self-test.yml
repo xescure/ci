@@ -116,6 +116,7 @@ jobs:
           workflow: self-test.yml
           packages: fixture-files fixture-files-native
           release: ""
+          test: test "$(./system.sh)" = x86_64-linux && test -e "$GITHUB_WORKSPACE/flake.nix" && ! printenv GH_TOKEN
 
   pr-images:
     if: github.event.action == 'closed'

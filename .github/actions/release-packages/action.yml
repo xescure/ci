@@ -13,6 +13,9 @@ inputs:
   wait-minutes:
     description: How long to wait for that run while it is still going.
     default: "60"
+  test:
+    description: A bash command run without the token in a copy of the collected files, with the commit checked out at $GITHUB_WORKSPACE, before anything is attached. If it fails, nothing is released.
+    default: ""
   token:
     default: ${{ github.token }}
 outputs:
@@ -30,7 +33,6 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
         PACKAGES: ${{ inputs.packages }}
         WORKFLOW: ${{ inputs.workflow }}
-        RELEASE: ${{ inputs.release }}
         WAIT_MINUTES: ${{ inputs.wait-minutes }}
       run: |
         set -euo pipefail
@@ -105,11 +107,44 @@ runs:
         echo "run $run built and tested $sha:"
         cat "$dir/SHA256SUMS"
 
-        [ -n "$RELEASE" ] || exit 0
+    - if: inputs.test != ''
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ steps.release.outputs.commit }}
+        persist-credentials: false
+
+    # The test gets no token, and a copy: what it changes is not released.
+    - if: inputs.test != ''
+      shell: bash
+      env:
+        TEST: ${{ inputs.test }}
+        DIR: ${{ steps.release.outputs.dir }}
+        SHA: ${{ steps.release.outputs.commit }}
+      run: |
+        set -euo pipefail
+        copy=$(mktemp -d)
+        cp -R "$DIR/." "$copy"
+        status=0
+        (cd "$copy" && bash -euo pipefail -c "$TEST") || status=$?
+        if [ "$status" -ne 0 ]; then
+          echo "::error::the test of $SHA's files failed (exit $status); nothing was released" >&2
+          exit "$status"
+        fi
+        echo "the test of $SHA's files passed"
+
+    - if: inputs.release != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        RELEASE: ${{ inputs.release }}
+        DIR: ${{ steps.release.outputs.dir }}
+        SHA: ${{ steps.release.outputs.commit }}
+      run: |
+        set -euo pipefail
         # A re-run finds its release there already and uploads the same bytes again.
         if gh release view "$RELEASE" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-          gh release upload "$RELEASE" "$dir"/* --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$RELEASE" "$DIR"/* --clobber --repo "$GITHUB_REPOSITORY"
         else
-          gh release create "$RELEASE" "$dir"/* --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
+          gh release create "$RELEASE" "$DIR"/* --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
         fi
-        echo "released $sha as $RELEASE"
+        echo "released $SHA as $RELEASE"
