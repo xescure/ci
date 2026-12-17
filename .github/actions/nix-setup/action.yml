@@ -1,0 +1,111 @@
+name: nix-setup
+description: Checks out the repository, installs Nix with the Nix cache the default branch saves, and builds the named flake checks.
+inputs:
+  checks:
+    description: Names under checks.<system>.
+    default: ""
+  lockfiles:
+    description: Files besides flake.lock that key the Nix cache.
+    default: ""
+  cache-name:
+    description: Added to the cache key, for jobs of one repository whose stores differ, such as on other CPUs.
+    default: ""
+  bwrap:
+    description: '"true" allows unprivileged user namespaces, for checks that run bwrap.'
+    default: "false"
+  submodules:
+    description: '"true" checks out the submodules too.'
+    default: "false"
+  submodule-key:
+    description: A read-only deploy key of a private submodule, from a secret.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    # The key is deleted before any later step runs, the caller's included.
+    # Nix fetches a submodule again by its URL, so each URL then points at the
+    # copy checked out here.
+    - if: inputs.submodules == 'true'
+      shell: bash
+      env:
+        KEY: ${{ inputs.submodule-key }}
+      run: |
+        if [ -z "$KEY" ]; then
+          git submodule update --init --recursive
+        else
+          key="$RUNNER_TEMP/submodule-key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$KEY" >"$key")
+          # A deploy key reads one repository, so only a submodule https cannot fetch uses it.
+          git config --file .gitmodules --get-regexp '\.path$' | cut -d' ' -f2- | while IFS= read -r path; do
+            GIT_TERMINAL_PROMPT=0 git submodule update --init --recursive -- "$path" 2>/dev/null ||
+              GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+                git -c url.git@github.com:.insteadOf=https://github.com/ submodule update --init --recursive -- "$path"
+          done
+        fi
+        # shellcheck disable=SC2016
+        git submodule foreach --quiet --recursive \
+          'git config --global "url.$(git rev-parse --absolute-git-dir).insteadOf" "$(git remote get-url origin)"'
+
+    # Ubuntu's AppArmor policy: "setting up uid map: Permission denied".
+    - if: inputs.bwrap == 'true'
+      shell: bash
+      run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+    # A built check or image keeps what built it (keep-outputs), so the
+    # garbage collection before the cache is saved leaves those builds in.
+    - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
+      with:
+        extra_nix_config: |
+          keep-outputs = true
+          keep-derivations = true
+
+    - id: key
+      shell: bash
+      env:
+        LOCKFILES: ${{ inputs.lockfiles }}
+      run: |
+        # shellcheck disable=SC2086
+        echo "hash=$(sha256sum flake.lock $LOCKFILES | sha256sum | cut -c1-64)" >>"$GITHUB_OUTPUT"
+
+    # Other branches can restore the default branch's caches, not each other's.
+    # The default branch saves anew on every run, replacing its older caches:
+    # a cache saved once under a key would otherwise stay as it was, even
+    # missing builds, until the lockfiles change. The save runs when the job ends.
+    - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+      with:
+        primary-key: nix-ci-v1-${{ runner.os }}${{ inputs.cache-name }}-${{ steps.key.outputs.hash }}
+        restore-prefixes-first-match: nix-ci-v1-${{ runner.os }}${{ inputs.cache-name }}-
+        save: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        purge: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        purge-primary-key: always
+        purge-prefixes: nix-ci-v1-${{ runner.os }}${{ inputs.cache-name }}-
+        purge-created: 0
+        gc-max-store-size-linux: 6G
+
+    - name: Checks
+      if: inputs.checks != ''
+      shell: bash
+      env:
+        CHECKS: ${{ inputs.checks }}
+      run: |
+        system=$(nix config show system)
+        failed=0
+        for check in $CHECKS; do
+          echo "::group::check: $check"
+          start=$SECONDS
+          if nix build -L --out-link "$RUNNER_TEMP/gcroots/check-$check" ".#checks.$system.$check"; then
+            result="✅"
+          else
+            result="❌"
+            failed=1
+          fi
+          echo "::endgroup::"
+          [ "$result" = "✅" ] || echo "::error title=check $check failed::nix build .#checks.$system.$check failed"
+          echo "| check | $check | $result | $((SECONDS - start)) s |" >>"$RUNNER_TEMP/summary"
+        done
+        exit "$failed"

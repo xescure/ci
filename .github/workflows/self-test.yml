@@ -21,6 +21,24 @@ jobs:
       integration: nix run .#hello
       bwrap: true
 
+  # The workflows pin nix-setup by commit; this runs the one in the change.
+  nix-setup:
+    if: github.event_name != 'workflow_dispatch' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/nix-setup
+        with:
+          checks: hello userns
+          cache-name: -nix-setup
+          bwrap: true
+      - run: nix run .#hello
+
   tag-images:
     needs: nix-image
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
