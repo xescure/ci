@@ -171,3 +171,6 @@ right after its commit waits for that run, as with `release-images`.
 ```json
 { "extends": ["local>xescure/ci"] }
 ```
+
+Pins of `xescure/ci` follow `main` with or without a `# main` comment; the
+github-actions manager skips a bare commit, so the preset matches those itself.
