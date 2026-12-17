@@ -2,6 +2,13 @@
 
 Pin by commit.
 
+| | for |
+|---|---|
+| `nix-image.yml`, `pr-images.yml` | services: flake checks, then nix2container images pushed to GHCR |
+| `nix-packages.yml` | files to release, such as binaries: flake checks, then flake packages built and tested on other runners |
+| `release-images`, `tag-images`, `prod-branch` | releasing a service's images |
+| `nix-setup` | checkout, Nix and its cache, the flake checks: what both workflows share |
+
 ## `nix-image.yml`
 
 ```yaml
@@ -64,6 +71,34 @@ Set artifact retention to 400 days so old commits stay releasable.
     secrets:
       submodule-key: ${{ secrets.SUBMODULE_DEPLOY_KEY }}
 ```
+
+## `nix-packages.yml`
+
+```yaml
+jobs:
+  build:
+    permissions:
+      contents: read
+      actions: write
+    uses: xescure/ci/.github/workflows/nix-packages.yml@<sha>
+    with:
+      checks: test lint
+      lockfiles: Cargo.lock
+      packages: release-x86_64-linux release-x86_64-windows release-aarch64-darwin:macos-latest
+      package-tests: >-
+        [{"name": "windows", "runs-on": "windows-latest",
+          "run": "release-x86_64-windows/tool-x86_64-windows.exe --version"}]
+```
+
+A package is a flake package whose output is the files to release, built on
+ubuntu-latest unless its entry names a runner. The checks run on ubuntu-latest.
+Each runner's packages become a `packages-<n>` artifact (400 days on the
+default branch, 7 elsewhere). Each package test runs its command in bash (Git
+Bash on Windows) in a directory holding every package, one directory per
+package, with file modes kept.
+
+The workflows pin `nix-setup` by commit, since a reusable workflow's `./` is
+its caller's checkout: a change to `nix-setup` lands first, then the pin.
 
 ## Releases
 

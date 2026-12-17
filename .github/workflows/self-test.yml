@@ -39,6 +39,20 @@ jobs:
           bwrap: true
       - run: nix run .#hello
 
+  nix-packages:
+    if: github.event_name != 'workflow_dispatch' && github.event.action != 'closed'
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/nix-packages.yml
+    with:
+      checks: hello
+      packages: fixture-files fixture-files-native:ubuntu-24.04-arm
+      package-tests: >-
+        [{"name": "linux", "runs-on": "ubuntu-latest", "run": "test \"$(fixture-files/system.sh)\" = x86_64-linux"},
+         {"name": "linux-arm64", "runs-on": "ubuntu-24.04-arm", "run": "test \"$(fixture-files-native/system.sh)\" = aarch64-linux"},
+         {"name": "windows", "runs-on": "windows-latest", "run": "test \"$(fixture-files/system.sh)\" = x86_64-linux"}]
+
   tag-images:
     needs: nix-image
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'

@@ -1,0 +1,149 @@
+name: nix-packages
+
+on:
+  workflow_call:
+    inputs:
+      checks:
+        description: Names under checks.<system>, built on ubuntu-latest.
+        type: string
+        default: ""
+      lockfiles:
+        description: Files besides flake.lock that key the Nix cache.
+        type: string
+        default: ""
+      packages:
+        description: 'Flake packages whose output is the files to release, each "name" or "name:runner" (default ubuntu-latest).'
+        type: string
+        default: ""
+      package-tests:
+        description: 'JSON array of {name, runs-on, run}: each command runs on that runner, in the unpacked packages.'
+        type: string
+        default: "[]"
+
+jobs:
+  # One build job per runner; the checks run in ubuntu-latest's.
+  plan:
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      builds: ${{ steps.plan.outputs.builds }}
+    steps:
+      - id: plan
+        env:
+          PACKAGES: ${{ inputs.packages }}
+          CHECKS: ${{ inputs.checks }}
+        run: |
+          # shellcheck disable=SC2086
+          builds=$(printf '%s\n' $PACKAGES | jq -R -s -c --arg default ubuntu-latest --arg checks "$CHECKS" '
+            [split("\n")[] | select(length > 0) | split(":") | {package: .[0], runner: (.[1] // $default)}]
+            | group_by(.runner)
+            | map({"runs-on": .[0].runner, packages: (map(.package) | join(" "))})
+            | if $checks != "" and (map(."runs-on") | index($default) | not)
+              then . + [{"runs-on": $default, packages: ""}] else . end
+            | map(. + {checks: (if ."runs-on" == $default then $checks else "" end)})')
+          echo "builds=$builds" >>"$GITHUB_OUTPUT"
+          jq . <<<"$builds"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.builds != '[]'
+    name: build (${{ matrix.build.runs-on }})
+    runs-on: ${{ matrix.build.runs-on }}
+    permissions:
+      contents: read
+      actions: write # replacing the default branch's Nix cache deletes the old one
+    strategy:
+      fail-fast: false
+      matrix:
+        build: ${{ fromJSON(needs.plan.outputs.builds) }}
+    steps:
+      # Pinned by commit: a reusable workflow's ./ is its caller's checkout.
+      - uses: xescure/ci/.github/actions/nix-setup@43d9b638e15c31a16b43af7d6f4dcff389ea76fc # main
+        with:
+          checks: ${{ matrix.build.checks }}
+          lockfiles: ${{ inputs.lockfiles }}
+          cache-name: -${{ runner.arch }}
+
+      # Tar keeps the modes an artifact would drop. A package that is one file
+      # is stored under its name.
+      - name: Packages
+        if: matrix.build.packages != ''
+        env:
+          PACKAGES: ${{ matrix.build.packages }}
+        run: |
+          out="$RUNNER_TEMP/packages"
+          mkdir -p "$out/unpacked"
+          failed=0
+          for package in $PACKAGES; do
+            echo "::group::package: $package"
+            start=$SECONDS
+            if nix build -L --out-link "$RUNNER_TEMP/gcroots/package-$package" ".#$package"; then
+              cp -RL "$RUNNER_TEMP/gcroots/package-$package" "$out/unpacked/$package"
+              chmod -R u+w "$out/unpacked/$package"
+              result="✅"
+            else
+              result="❌"
+              failed=1
+            fi
+            echo "::endgroup::"
+            [ "$result" = "✅" ] || echo "::error title=package $package failed::nix build .#$package failed"
+            echo "| package | $package | $result | $((SECONDS - start)) s |" >>"$RUNNER_TEMP/summary"
+          done
+          [ "$failed" -eq 0 ] || exit 1
+          tar -cf "$out/packages.tar" -C "$out/unpacked" .
+          echo "$GITHUB_SHA" >"$out/commit"
+
+      # Releases attach files from the default branch's artifacts, so the bytes
+      # the package tests ran are the bytes published.
+      - if: matrix.build.packages != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/packages/packages.tar
+            ${{ runner.temp }}/packages/commit
+          # Capped by the repository's retention setting (default 90).
+          retention-days: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && 400 || 7 }}
+
+      - name: Summary
+        if: always()
+        env:
+          RUNS_ON: ${{ matrix.build.runs-on }}
+        run: |
+          {
+            echo "### nix-packages · ${GITHUB_REPOSITORY#*/} · $RUNS_ON"
+            echo
+            echo "| | | Result | Time |"
+            echo "|---|---|---|---|"
+            cat "$RUNNER_TEMP/summary" 2>/dev/null || true
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  package-test:
+    needs: build
+    if: inputs.package-tests != '[]'
+    name: package-test (${{ matrix.test.name || matrix.test.runs-on }})
+    runs-on: ${{ matrix.test.runs-on }}
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        test: ${{ fromJSON(inputs.package-tests) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packages-*
+          path: packages-artifacts
+
+      # Relative paths: GNU tar reads "D:\..." as a remote host.
+      - env:
+          RUN: ${{ matrix.test.run }}
+        run: |
+          mkdir packages
+          for archive in packages-artifacts/*/packages.tar; do
+            tar -xf "$archive" -C packages
+          done
+          cd packages
+          bash -euo pipefail -c "$RUN"
