@@ -7,6 +7,7 @@ Pin by commit.
 | `nix-image.yml`, `pr-images.yml` | services: flake checks, then nix2container images pushed to GHCR |
 | `nix-packages.yml` | files to release, such as binaries: flake checks, then flake packages built and tested on other runners |
 | `release-images`, `tag-images`, `prod-branch` | releasing a service's images |
+| `release-packages` | releasing package files on the tag's GitHub release |
 | `nix-setup` | checkout, Nix and its cache, the flake checks: what both workflows share |
 
 ## `nix-image.yml`
@@ -139,6 +140,31 @@ A tag pushed right after its commit waits for that commit's CI run (up to
 The release publishes before the project's own deploy, which is one consumer
 among others. Rolling back means re-running an older release's run. Without images, keep
 `release-images` and `prod-branch`.
+
+## Releasing packages
+
+```yaml
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: xescure/ci/.github/actions/release-packages@<sha>
+        with:
+          packages: release-x86_64-linux release-x86_64-windows
+```
+
+The files come from the tagged commit's successful `ci.yml` push run on the
+default branch, which built and tested them; nothing is rebuilt, and a run
+whose artifacts are for another commit is refused. They go on the tag's GitHub
+release with their `SHA256SUMS`, which is created if missing. A tag pushed
+right after its commit waits for that run, as with `release-images`.
 
 ## Renovate
 

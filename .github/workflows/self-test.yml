@@ -104,6 +104,19 @@ jobs:
         env:
           IMAGES: ${{ steps.release.outputs.images }}
 
+  release-packages:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: ./.github/actions/release-packages
+        with:
+          workflow: self-test.yml
+          packages: fixture-files fixture-files-native
+          release: ""
+
   pr-images:
     if: github.event.action == 'closed'
     permissions:

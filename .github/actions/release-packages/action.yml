@@ -1,0 +1,112 @@
+name: release-packages
+description: Attaches the files nix-packages.yml built and tested for the tagged commit on the default branch, with their SHA256SUMS, to the tag's GitHub release. Needs contents write and actions read.
+inputs:
+  packages:
+    description: Packages whose files to attach.
+    required: true
+  workflow:
+    description: The workflow file that calls nix-packages.yml.
+    default: ci.yml
+  release:
+    description: The release's tag, created with generated notes if missing. Empty only collects the files.
+    default: ${{ github.ref_name }}
+  wait-minutes:
+    description: How long to wait for that run while it is still going.
+    default: "60"
+  token:
+    default: ${{ github.token }}
+outputs:
+  dir:
+    description: The collected files and SHA256SUMS.
+    value: ${{ steps.release.outputs.dir }}
+  commit:
+    value: ${{ steps.release.outputs.commit }}
+runs:
+  using: composite
+  steps:
+    - id: release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        PACKAGES: ${{ inputs.packages }}
+        WORKFLOW: ${{ inputs.workflow }}
+        RELEASE: ${{ inputs.release }}
+        WAIT_MINUTES: ${{ inputs.wait-minutes }}
+      run: |
+        set -euo pipefail
+        sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha)
+        branch=$(gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)
+        status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$branch...$sha" --jq .status)
+        case "$status" in
+          behind | identical) ;;
+          *) echo "::error::$GITHUB_REF_NAME points at $sha, which is not on $branch ($status); tag a commit $branch has built." >&2; exit 1 ;;
+        esac
+
+        # A run succeeds only if its package tests did. A pull request can
+        # change the workflow file, but not its run's event or branch.
+        run=""
+        deadline=$(($(date +%s) + WAIT_MINUTES * 60))
+        while :; do
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$WORKFLOW" --commit "$sha" --event push --branch "$branch" \
+            --json databaseId,status,conclusion)
+          run=$(jq -r '[.[] | select(.conclusion == "success")][0].databaseId // empty' <<<"$runs")
+          [ -z "$run" ] || break
+          going=$(jq -r '[.[] | select(.status != "completed")][0].databaseId // empty' <<<"$runs")
+          if [ -z "$going" ]; then
+            ended=$(jq -r '[.[] | "\(.databaseId): \(.conclusion)"] | join(", ")' <<<"$runs")
+            echo "::error::no successful $WORKFLOW push run on $branch for $sha${ended:+ (runs: $ended)}; push it to $branch, wait for it, then tag." >&2
+            exit 1
+          fi
+          left=$((deadline - $(date +%s)))
+          if [ "$left" -le 0 ]; then
+            echo "::error::$WORKFLOW run $going for $sha was still going after $WAIT_MINUTES minutes; re-run this release once it succeeds." >&2
+            exit 1
+          fi
+          echo "waiting for $WORKFLOW run $going on $branch for $sha (up to $((left / 60)) more minutes)"
+          timeout "$left" gh run watch "$going" --repo "$GITHUB_REPOSITORY" --interval 30 >/dev/null || true
+        done
+
+        work=$(mktemp -d)
+        dir="$RUNNER_TEMP/release-packages"
+        rm -rf "$dir"
+        mkdir -p "$work/artifacts" "$work/unpacked" "$dir"
+        gh run download "$run" --repo "$GITHUB_REPOSITORY" --pattern 'packages-*' --dir "$work/artifacts" || {
+          echo "::error::run $run has no packages artifacts (expired, or built without packages)" >&2
+          exit 1
+        }
+        for artifact in "$work/artifacts"/*/; do
+          [ "$(cat "$artifact/commit")" = "$sha" ] || { echo "::error::run $run's $(basename "$artifact") is not for $sha" >&2; exit 1; }
+          tar -xf "$artifact/packages.tar" -C "$work/unpacked"
+        done
+        for package in $PACKAGES; do
+          [ -e "$work/unpacked/$package" ] || { echo "::error::run $run built no package $package" >&2; exit 1; }
+          while IFS= read -r -d '' file; do
+            name=$(basename "$file")
+            [ ! -e "$dir/$name" ] || { echo "::error::two packages hold a file named $name" >&2; exit 1; }
+            cp "$file" "$dir/$name"
+          done < <(find "$work/unpacked/$package" -type f -print0)
+        done
+        (cd "$dir" && sha256sum -- * >"$work/SHA256SUMS")
+        mv "$work/SHA256SUMS" "$dir/SHA256SUMS"
+        {
+          echo "dir=$dir"
+          echo "commit=$sha"
+        } >>"$GITHUB_OUTPUT"
+        {
+          echo "Run $run built and tested \`$sha\`."
+          echo
+          echo "| File | SHA-256 |"
+          echo "|---|---|"
+          awk '{ print "| `" $2 "` | `" $1 "` |" }' "$dir/SHA256SUMS"
+        } >>"$GITHUB_STEP_SUMMARY"
+        echo "run $run built and tested $sha:"
+        cat "$dir/SHA256SUMS"
+
+        [ -n "$RELEASE" ] || exit 0
+        # A re-run finds its release there already and uploads the same bytes again.
+        if gh release view "$RELEASE" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          gh release upload "$RELEASE" "$dir"/* --clobber --repo "$GITHUB_REPOSITORY"
+        else
+          gh release create "$RELEASE" "$dir"/* --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
+        fi
+        echo "released $sha as $RELEASE"
