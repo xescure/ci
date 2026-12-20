@@ -58,7 +58,7 @@ jobs:
         build: ${{ fromJSON(needs.plan.outputs.builds) }}
     steps:
       # Pinned by commit: a reusable workflow's ./ is its caller's checkout.
-      - uses: xescure/ci/.github/actions/nix-setup@0dcbdedecce74fa65a43f985d2ece4ed4d88de64 # main
+      - uses: xescure/ci/.github/actions/nix-setup@5249f93112313721103fcc4c8e80c695308e32ba # main
         with:
           checks: ${{ matrix.build.checks }}
           lockfiles: ${{ inputs.lockfiles }}
