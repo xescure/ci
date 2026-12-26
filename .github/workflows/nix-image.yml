@@ -51,7 +51,7 @@ jobs:
       images: ${{ steps.push.outputs.images || '{}' }}
     steps:
       # Pinned by commit: a reusable workflow's ./ is its caller's checkout.
-      - uses: xescure/ci/.github/actions/nix-setup@8ba8cc40c67e56ed299c191bb512a2ff67fe20e7 # main
+      - uses: xescure/ci/.github/actions/nix-setup@604e4d352da18ada6dba5b3db86cb503d0ab8bc9 # main
         with:
           checks: ${{ inputs.checks }}
           lockfiles: ${{ inputs.lockfiles }}
